@@ -1414,6 +1414,12 @@ impl Scene {
                 if occluders.len() == MAX_OCCLUDERS && occluder.area <= smallest_area {
                     continue;
                 }
+                if occluders
+                    .iter()
+                    .any(|existing| existing.contains(&occluder))
+                {
+                    continue;
+                }
                 let mut group = self
                     .composite
                     .quad_groups
@@ -1435,12 +1441,6 @@ impl Scene {
                     group = layer.parent;
                 }
                 if blocks_read(quad) {
-                    continue;
-                }
-                if occluders
-                    .iter()
-                    .any(|existing| existing.contains(&occluder))
-                {
                     continue;
                 }
                 if occluders.len() == MAX_OCCLUDERS {
@@ -4261,6 +4261,26 @@ mod tests {
         assert_eq!(scene.quads.len(), 2);
         assert!(scene.underlines.is_empty());
         assert!(scene.quads[0].order < scene.quads[1].order);
+    }
+
+    #[test]
+    fn only_accepted_covers_skip_backdrop_read_checks_for_inner_panels() {
+        let mut scene = Scene::default();
+        scene.quads.extend([
+            test_quad(20., 20., 80., 80., 1.),
+            test_quad(10., 10., 110., 110., 1.),
+            test_quad(0., 0., 140., 140., 1.),
+        ]);
+
+        let mut checked = Vec::new();
+        let covers = scene.collect_occluders(|quad| {
+            checked.push(quad.bounds.size.width.0);
+            quad.bounds.origin.x.0 == 0.
+        });
+
+        assert_eq!(checked, [140., 110.]);
+        assert_eq!(covers.len(), 1);
+        assert_eq!(covers[0].quad_index, 1);
     }
 
     #[test]

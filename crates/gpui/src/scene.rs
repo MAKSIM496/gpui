@@ -1715,9 +1715,25 @@ fn sort_with_groups<T: Copy>(
     key: impl Fn(&T) -> (u32, u32),
     groups: Option<&mut Vec<Option<QuadGroupId>>>,
 ) {
-    if primitives.is_sorted_by_key(&key) {
+    let Some(last) = primitives
+        .windows(2)
+        .position(|pair| key(&pair[0]) > key(&pair[1]))
+    else {
         return;
-    }
+    };
+
+    // Only scan a short tail when the first inversion suggests a local move.
+    // Prefix entries tied with the tail minimum stay first in a stable sort.
+    let start = if last >= primitives.len() / 2
+        && key(&primitives[last + 1]) >= key(&primitives[last / 2])
+    {
+        let first_key = primitives[last + 1..].iter().map(&key).min().unwrap();
+        primitives[..last].partition_point(|item| key(item) <= first_key)
+    } else {
+        0
+    };
+    let groups = groups.filter(|ids| ids.len() > start);
+    let primitives = &mut primitives[start..];
 
     let len = primitives.len();
     let (mut min_major, mut min_minor) = key(&primitives[0]);
@@ -1790,7 +1806,7 @@ fn sort_with_groups<T: Copy>(
             }
         }
 
-        apply_permutation(primitives, groups, |i| {
+        apply_permutation(primitives, groups, start, |i| {
             std::mem::replace(&mut perm[i], i as u32)
         });
         return;
@@ -1805,7 +1821,7 @@ fn sort_with_groups<T: Copy>(
     scratch.frame_peak_keys = scratch.frame_peak_keys.max(keys.len());
     keys.sort_unstable();
 
-    apply_permutation(primitives, groups, |i| {
+    apply_permutation(primitives, groups, start, |i| {
         std::mem::replace(&mut keys[i].1, i as u32)
     });
 }
@@ -1813,12 +1829,13 @@ fn sort_with_groups<T: Copy>(
 fn apply_permutation<T: Copy>(
     primitives: &mut [T],
     groups: Option<&mut Vec<Option<QuadGroupId>>>,
+    offset: usize,
     mut take_source: impl FnMut(usize) -> u32,
 ) {
     let groups = match groups {
         Some(groups) => {
-            groups.resize(primitives.len(), None);
-            groups.as_mut_slice()
+            groups.resize(offset + primitives.len(), None);
+            &mut groups[offset..]
         }
         None => &mut [],
     };
@@ -4616,6 +4633,32 @@ mod tests {
         assert_eq!(scene.culled_primitives(), 200);
         assert_eq!(scene.quads.len(), 13);
         assert!(scene.underlines.is_empty());
+    }
+
+    #[test]
+    fn late_inversion_only_sorts_the_overlapping_suffix() {
+        for stride in [1, 100_000] {
+            for grouped in [3, 62] {
+                let mut rows: Vec<_> = (0..64).map(|i| (i / 2 * stride, i)).collect();
+                rows[60].0 = 27 * stride;
+                rows[63].0 = 23 * stride;
+                let mut groups = vec![None; grouped + 1];
+                groups[grouped] = Some(QuadGroupId::new(1));
+                let mut expected = rows.clone();
+                expected.sort_by_key(|row| row.0);
+                let mut scratch = SortScratch::default();
+                sort_with_groups(&mut rows, &mut scratch, |row| (row.0, 0), Some(&mut groups));
+                assert_eq!(rows, expected);
+                for (i, row) in rows.iter().enumerate() {
+                    let owner = groups.get(i).copied().flatten().map(QuadGroupId::index);
+                    assert_eq!(owner, (row.1 as usize == grouped).then_some(1));
+                }
+                if grouped == 3 {
+                    assert_eq!(groups.len(), 4);
+                }
+                assert_eq!(scratch.frame_peak_keys.max(scratch.frame_peak_perm), 16);
+            }
+        }
     }
 
     #[test]

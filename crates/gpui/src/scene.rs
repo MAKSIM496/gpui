@@ -863,7 +863,9 @@ impl Scene {
     }
 
     fn push_staged_primitive(&mut self, i: usize, primitive: &Primitive, order: DrawOrder) {
-        if let Some(&Some(group)) = self.composite.staged_quad_groups.get(i) {
+        if let Some(slot) = i.checked_sub(self.composite.first_staged_quad)
+            && let Some(&Some(group)) = self.composite.staged_quad_groups.get(slot)
+        {
             self.composite.quad_groups.resize(self.quads.len(), None);
             self.composite.quad_groups.push(Some(group));
         }
@@ -1057,9 +1059,12 @@ impl Scene {
             let (groups, index) = if self.layer_stack.is_empty() {
                 (&mut self.composite.quad_groups, self.quads.len())
             } else {
+                if self.composite.staged_quad_groups.is_empty() {
+                    self.composite.first_staged_quad = self.layer_primitives.len();
+                }
                 (
                     &mut self.composite.staged_quad_groups,
-                    self.layer_primitives.len(),
+                    self.layer_primitives.len() - self.composite.first_staged_quad,
                 )
             };
             groups.resize(index, None);
@@ -4194,6 +4199,25 @@ mod tests {
             assert_eq!(scene.culled_primitives(), culled);
             assert_eq!(scene.quads.len(), 2 - culled);
             assert_eq!(scene.quads[0], base);
+        }
+    }
+
+    #[test]
+    fn staged_group_storage_skips_leading_sprites_and_resets_between_layers() {
+        let mut scene = Scene::default();
+        scene.set_composite_recording(true);
+        for (group, prefix) in [4096, 0, 17].into_iter().enumerate() {
+            scene.push_layer();
+            for _ in 0..prefix {
+                scene.insert_primitive(make_mono_at(0., 0., 0));
+            }
+            scene.insert_primitive(test_quad(0., 0., 20., 20., 0.5));
+            scene.insert_primitive(underline(0.));
+            scene.insert_primitive(test_quad(30., 0., 20., 20., 0.5));
+            assert_eq!(scene.composite.staged_quad_groups.len(), 3);
+            scene.pop_layer();
+            let id = Some(QuadGroupId::new(group));
+            assert_eq!(&scene.composite.quad_groups[group * 2..], &[id, id]);
         }
     }
 

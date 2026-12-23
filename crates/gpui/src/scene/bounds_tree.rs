@@ -770,6 +770,7 @@ pub(super) struct TargetReadIndex {
 }
 
 impl TargetReadIndex {
+    /// Readers are sorted by draw order. Query covers in non-increasing order.
     pub(super) fn overlaps_before(&mut self, readers: &[PaintCustom], quad: &Quad) -> bool {
         if quad.bounds.is_empty()
             || readers
@@ -784,7 +785,11 @@ impl TargetReadIndex {
         if !self.built {
             self.built = true;
             let mut path = Vec::new();
-            for custom in readers.iter().filter(|custom| custom.reads_target) {
+            for custom in readers
+                .iter()
+                .take_while(|custom| custom.order < quad.order)
+                .filter(|custom| custom.reads_target)
+            {
                 if custom.bounds.is_empty() {
                     continue;
                 }
@@ -1303,6 +1308,36 @@ mod tests {
     use super::*;
     use crate::{Bounds, Point, ScaledPixels, Size};
     use rand::{Rng, SeedableRng};
+
+    #[test]
+    fn target_index_excludes_reads_at_or_after_the_first_cover() {
+        let readers: Vec<_> = (0..1024)
+            .map(|i| {
+                let area = bounds(i as f32 * 16., 0., 12., 12.);
+                PaintCustom {
+                    order: i,
+                    bounds: area,
+                    content_mask: crate::ContentMask { bounds: area },
+                    reads_target: true,
+                    data: std::rc::Rc::new(()),
+                }
+            })
+            .collect();
+        let mut quad = Quad {
+            order: 32,
+            bounds: readers[31].bounds,
+            ..Default::default()
+        };
+        let mut prefix = TargetReadIndex::default();
+        let mut index = TargetReadIndex::default();
+        assert!(prefix.overlaps_before(&readers[..32], &quad));
+        assert!(index.overlaps_before(&readers, &quad));
+        assert_eq!(index.tree.allocated_bytes(), prefix.tree.allocated_bytes());
+        quad.order = 31;
+        assert!(!index.overlaps_before(&readers, &quad));
+        quad.bounds = readers[30].bounds;
+        assert!(index.overlaps_before(&readers, &quad));
+    }
 
     #[test]
     fn test_insert() {

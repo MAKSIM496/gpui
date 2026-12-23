@@ -793,7 +793,7 @@ impl Scene {
             return;
         }
         if layer.has_barrier {
-            self.insert_layer_around_barriers(layer_primitives, runs.flatten());
+            self.insert_layer_around_barriers(layer_primitives, runs);
             return;
         }
         let order =
@@ -816,30 +816,37 @@ impl Scene {
     fn insert_layer_around_barriers(
         &mut self,
         primitives: &[Primitive],
-        indices: impl Iterator<Item = usize>,
+        runs: impl Iterator<Item = Range<usize>>,
     ) {
-        let mut part = Vec::new();
-        for i in indices {
-            if primitives[i].is_barrier() {
-                self.insert_layer_part(primitives, &part);
-                part.clear();
-                self.insert_layer_part(primitives, &[i]);
-            } else {
-                part.push(i);
+        let mut part = SmallVec::<[Range<usize>; 4]>::new();
+        for run in runs {
+            let mut start = run.start;
+            for i in run.clone() {
+                if primitives[i].is_barrier() {
+                    if start < i {
+                        part.push(start..i);
+                    }
+                    self.insert_layer_part(primitives, &part);
+                    part.clear();
+                    self.insert_layer_part(primitives, std::slice::from_ref(&(i..i + 1)));
+                    start = i + 1;
+                }
+            }
+            if start < run.end {
+                part.push(start..run.end);
             }
         }
         self.insert_layer_part(primitives, &part);
     }
 
-    fn insert_layer_part(&mut self, primitives: &[Primitive], indices: &[usize]) {
-        if indices.is_empty() {
+    fn insert_layer_part(&mut self, primitives: &[Primitive], runs: &[Range<usize>]) {
+        if runs.is_empty() {
             return;
         }
         let mut bounds = Bounds::default();
         let mut max_kind = PrimitiveKind::Shadow;
         let mut max_shared_kind = PrimitiveKind::NativeView;
-        for &i in indices {
-            let primitive = &primitives[i];
+        for primitive in runs.iter().flat_map(|run| &primitives[run.clone()]) {
             let kind = primitive.kind();
             let clipped_bounds = if let Primitive::MonochromeSprite(sprite) = primitive
                 && let Some(animation) = self.animations.get(sprite.animation.0 as usize)
@@ -857,7 +864,7 @@ impl Scene {
         let order = self
             .primitive_bounds
             .insert(bounds, max_kind, max_shared_kind);
-        for &i in indices {
+        for i in runs.iter().cloned().flatten() {
             self.push_staged_primitive(i, &primitives[i], order);
         }
     }
@@ -4199,6 +4206,46 @@ mod tests {
             assert_eq!(scene.culled_primitives(), culled);
             assert_eq!(scene.quads.len(), 2 - culled);
             assert_eq!(scene.quads[0], base);
+        }
+    }
+
+    #[test]
+    fn backdrop_barriers_split_parent_runs_without_replaying_children() {
+        let mut scene = Scene::default();
+        scene.set_composite_recording(true);
+        scene.push_layer();
+        let backdrop = PaintCustom::backdrop_effect(
+            Rc::new(BackdropEffect {
+                bounds: square(0.),
+                textures: Vec::new(),
+                steps: Vec::new(),
+            }),
+            ContentMask { bounds: square(0.) },
+        );
+        scene.insert_primitive(backdrop.clone());
+        for i in 0..6 {
+            scene.insert_primitive(test_quad(i as f32, 0., 20., 20., 0.5));
+            scene.push_layer();
+            scene.insert_primitive(test_quad(10. + i as f32, 0., 20., 20., 0.5));
+            scene.pop_layer();
+        }
+        scene.insert_primitive(backdrop.clone());
+        scene.insert_primitive(backdrop);
+        scene.insert_primitive(test_quad(0., 0., 20., 20., 0.5));
+        scene.pop_layer();
+        assert_eq!(scene.quads.len(), 13);
+        let parent_order = scene.quads[0].order;
+        assert!(scene.customs[0].order < parent_order);
+        assert!(scene.quads[..6].iter().all(|q| q.order == parent_order));
+        assert_eq!(parent_order, scene.customs[1].order);
+        assert_eq!(scene.customs[1].order, scene.customs[2].order);
+        assert!(scene.customs[2].order < scene.quads[6].order);
+        for (i, quad) in scene.quads[7..].iter().enumerate() {
+            assert_eq!(quad.bounds.origin.x.0, 10. + i as f32);
+            assert_eq!(
+                scene.composite.quad_groups[7 + i],
+                Some(QuadGroupId::new(i + 1))
+            );
         }
     }
 

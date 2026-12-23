@@ -1342,15 +1342,13 @@ impl Scene {
         let groups = &mut self.composite.quad_groups;
         if groups.is_empty() {
             sort_in_place(&mut self.quads, scratch, |quad| (quad.order, 0));
-        } else if !self.quads.is_sorted_by_key(|q| q.order) {
-            // Draw orders can be shared. Move group identities with the same stable permutation.
-            let mut indices: Vec<_> = (0..self.quads.len() as u32).collect();
-            sort_in_place(&mut indices, scratch, |&i| {
-                (self.quads[i as usize].order, 0)
-            });
-            groups.resize(self.quads.len(), None);
-            apply_permutation(groups, &mut indices.clone());
-            apply_permutation(&mut self.quads, &mut indices);
+        } else {
+            sort_with_groups(
+                &mut self.quads,
+                scratch,
+                |quad| (quad.order, 0),
+                Some(groups),
+            );
         }
         self.paths.sort_by_key(|path| path.order);
         sort_in_place(&mut self.underlines, scratch, |underline| {
@@ -1707,6 +1705,15 @@ fn sort_in_place<T: Copy>(
     scratch: &mut SortScratch,
     key: impl Fn(&T) -> (u32, u32),
 ) {
+    sort_with_groups(primitives, scratch, key, None);
+}
+
+fn sort_with_groups<T: Copy>(
+    primitives: &mut [T],
+    scratch: &mut SortScratch,
+    key: impl Fn(&T) -> (u32, u32),
+    groups: Option<&mut Vec<Option<usize>>>,
+) {
     if primitives.is_sorted_by_key(&key) {
         return;
     }
@@ -1782,7 +1789,9 @@ fn sort_in_place<T: Copy>(
             }
         }
 
-        apply_permutation(primitives, perm);
+        apply_permutation(primitives, groups, |i| {
+            std::mem::replace(&mut perm[i], i as u32)
+        });
         return;
     }
 
@@ -1795,45 +1804,42 @@ fn sort_in_place<T: Copy>(
     scratch.frame_peak_keys = scratch.frame_peak_keys.max(keys.len());
     keys.sort_unstable();
 
-    // `keys[target].1` is the source index for `target`. Follow each cycle of that
-    // permutation, marking visited slots by pointing them at themselves.
-    for start in 0..len {
-        if keys[start].1 as usize == start {
-            continue;
-        }
-        let displaced = primitives[start];
-        let mut target = start;
-        loop {
-            let source = keys[target].1 as usize;
-            keys[target].1 = target as u32;
-            if source == start {
-                primitives[target] = displaced;
-                break;
-            }
-            primitives[target] = primitives[source];
-            target = source;
-        }
-    }
+    apply_permutation(primitives, groups, |i| {
+        std::mem::replace(&mut keys[i].1, i as u32)
+    });
 }
 
-fn apply_permutation<T: Copy>(primitives: &mut [T], perm: &mut [u32]) {
-    // `perm[target]` is the source index for `target`. Follow each cycle of that
-    // permutation, marking visited slots by pointing them at themselves.
+fn apply_permutation<T: Copy>(
+    primitives: &mut [T],
+    groups: Option<&mut Vec<Option<usize>>>,
+    mut take_source: impl FnMut(usize) -> u32,
+) {
+    let groups = match groups {
+        Some(groups) => {
+            groups.resize(primitives.len(), None);
+            groups.as_mut_slice()
+        }
+        None => &mut [],
+    };
     for start in 0..primitives.len() {
-        if perm[start] as usize == start {
+        let mut source = take_source(start) as usize;
+        if source == start {
             continue;
         }
         let displaced = primitives[start];
+        let group = groups.get(start).copied();
         let mut target = start;
-        loop {
-            let source = perm[target] as usize;
-            perm[target] = target as u32;
-            if source == start {
-                primitives[target] = displaced;
-                break;
-            }
+        while source != start {
             primitives[target] = primitives[source];
+            if !groups.is_empty() {
+                groups[target] = groups[source];
+            }
             target = source;
+            source = take_source(target) as usize;
+        }
+        primitives[target] = displaced;
+        if let Some(group) = group {
+            groups[target] = group;
         }
     }
 }
@@ -4609,6 +4615,35 @@ mod tests {
         assert_eq!(scene.culled_primitives(), 200);
         assert_eq!(scene.quads.len(), 13);
         assert!(scene.underlines.is_empty());
+    }
+
+    #[test]
+    fn grouped_quads_keep_their_owners_through_stable_sort() {
+        for (len, stride) in [(7, 1), (96, 1), (96, 100_000)] {
+            let mut scene = Scene::default();
+            scene.set_composite_recording(true);
+            let mut expected = Vec::new();
+            for i in 0..len {
+                let group = (i % 3 != 0 && i < len - 2).then_some(scene.composite_groups().len());
+                if group.is_some() {
+                    scene.push_composite_group();
+                }
+                scene.insert_primitive(test_quad(i as f32, 0., 1., 1., 0.5));
+                if group.is_some() {
+                    scene.pop_composite_group();
+                }
+                scene.quads[i].order = ((i * 3 + 2) % 5) as u32 * stride;
+                expected.push((scene.quads[i], group));
+            }
+            expected.sort_by_key(|(quad, _)| quad.order);
+            scene.finish();
+            let actual: Vec<_> = scene
+                .quads
+                .into_iter()
+                .zip(scene.composite.quad_groups)
+                .collect();
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@ use super::{Primitive, Scene};
 use crate::{Background, Hsla, Rgba, point, size};
 use crate::{Bounds, ContentMask, ScaledPixels};
 use smallvec::SmallVec;
+use std::num::NonZeroUsize;
 
 /// Which compositing path produced a frame or a set of counters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,6 +47,19 @@ pub(super) struct OpenCompositeGroup {
     pub(super) opacity: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct QuadGroupId(NonZeroUsize);
+
+impl QuadGroupId {
+    pub(super) fn new(index: usize) -> Self {
+        Self(NonZeroUsize::new(index + 1).unwrap())
+    }
+
+    pub(super) fn index(self) -> usize {
+        self.0.get() - 1
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct CompositeState {
     pub(super) recording: bool,
@@ -56,8 +70,8 @@ pub(super) struct CompositeState {
     pub(super) open_groups: Vec<OpenCompositeGroup>,
     pub(super) groups: Vec<CompositeGroup>,
     own_content_bounds: Vec<Bounds<ScaledPixels>>,
-    pub(super) staged_quad_groups: Vec<Option<usize>>,
-    pub(super) quad_groups: Vec<Option<usize>>,
+    pub(super) staged_quad_groups: Vec<Option<QuadGroupId>>,
+    pub(super) quad_groups: Vec<Option<QuadGroupId>>,
     pub(super) counters: CompositeCounters,
 }
 

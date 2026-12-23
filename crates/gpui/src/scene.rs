@@ -10,10 +10,10 @@ mod painted_frame;
 
 #[cfg(any(test, feature = "headless-renderer"))]
 pub use changing_scene::ChangingScene;
-use composite::CompositeState;
 pub use composite::{CompositeCounters, CompositeGroup, CompositePath};
 #[cfg(any(test, feature = "test-support"))]
 pub use composite::{CompositeImage, max_channel_delta};
+use composite::{CompositeState, QuadGroupId};
 pub use damage::{Damage, DamageRegion, FrameDamage, FrameTarget, MAX_DAMAGE_REGIONS};
 pub use painted_frame::PaintedFrame;
 
@@ -1063,7 +1063,7 @@ impl Scene {
                 )
             };
             groups.resize(index, None);
-            groups.push(Some(group.index));
+            groups.push(Some(QuadGroupId::new(group.index)));
         }
         if let Some(&layer) = self.layer_stack.last() {
             let layer = &mut self.layers[layer];
@@ -1419,7 +1419,8 @@ impl Scene {
                     .quad_groups
                     .get(quad_index)
                     .copied()
-                    .flatten();
+                    .flatten()
+                    .map(QuadGroupId::index);
                 while let Some(index) = group {
                     let layer = &self.composite.groups[index];
                     if layer.hidden
@@ -1712,7 +1713,7 @@ fn sort_with_groups<T: Copy>(
     primitives: &mut [T],
     scratch: &mut SortScratch,
     key: impl Fn(&T) -> (u32, u32),
-    groups: Option<&mut Vec<Option<usize>>>,
+    groups: Option<&mut Vec<Option<QuadGroupId>>>,
 ) {
     if primitives.is_sorted_by_key(&key) {
         return;
@@ -1811,7 +1812,7 @@ fn sort_with_groups<T: Copy>(
 
 fn apply_permutation<T: Copy>(
     primitives: &mut [T],
-    groups: Option<&mut Vec<Option<usize>>>,
+    groups: Option<&mut Vec<Option<QuadGroupId>>>,
     mut take_source: impl FnMut(usize) -> u32,
 ) {
     let groups = match groups {
@@ -4640,7 +4641,13 @@ mod tests {
             let actual: Vec<_> = scene
                 .quads
                 .into_iter()
-                .zip(scene.composite.quad_groups)
+                .zip(
+                    scene
+                        .composite
+                        .quad_groups
+                        .into_iter()
+                        .map(|id| id.map(QuadGroupId::index)),
+                )
                 .collect();
             assert_eq!(actual, expected);
         }
